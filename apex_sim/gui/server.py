@@ -22,6 +22,7 @@ from apex_sim.env.rewards import RewardConfig
 from apex_sim.env.telemetry import ACTOR_STACKED_DIM, CRITIC_OBS_DIM
 from apex_sim.export.onnx_exporter import export_policy
 from apex_sim.rl.curriculum import MasteryCurriculumManager
+from apex_sim.rl.networks import TransferableActor
 from apex_sim.rl.replay_buffer import AsymmetricReplayBuffer, ExpertDemoBuffer
 from apex_sim.rl.sac_trainer import AsymmetricSACTrainer
 
@@ -89,6 +90,9 @@ class SimulationSession:
         self.expert_buffer.load_dir(self.demos_dir)
 
         self.lock = threading.Lock()
+        self._actor_sync_lock = threading.Lock()
+        self.gui_actor = TransferableActor(ACTOR_STACKED_DIM, 3).to("cpu").eval()
+        self.sync_gui_actor_from(self.trainer.actor)
         self.mode = "spectate"  # spectate | human_drive | live_takeover | turbo_train
         self.turbo_running = False
         self._turbo_stop = threading.Event()
@@ -109,6 +113,30 @@ class SimulationSession:
         self.obs, self.last_info = self.env.reset()
         self.last_rewards = {k: 0.0 for k in ("progress", "on_track", "trailbraking", "off_track", "slow_pace", "oversteer", "understeer", "corner_cut")}
         self.last_rewards["total"] = 0.0
+
+    def sync_gui_actor_from(self, actor: TransferableActor) -> None:
+        """Copy policy weights to a dedicated CPU shadow actor for zero-contention GUI playback."""
+        cpu_sd = {k: v.detach().cpu().clone() for k, v in actor.state_dict().items()}
+        with self._actor_sync_lock:
+            self.gui_actor.load_state_dict(cpu_sd)
+
+    def publish_training_update(
+        self,
+        metrics: dict[str, float] | None = None,
+        car_class: str | None = None,
+        track_id: str | None = None,
+        sync_weights: bool = True,
+        running: bool = True,
+    ) -> None:
+        """Publish progress from an external training loop (e.g., Colab Block 5) to the live GUI."""
+        self.turbo_running = running
+        if metrics is not None:
+            self.last_train_metrics = dict(metrics)
+        if sync_weights:
+            self.sync_gui_actor_from(self.trainer.actor)
+        if car_class and track_id and (self.env.car_class != car_class or self.env.track_id != track_id):
+            if self.mode in {"spectate", "turbo_train"}:
+                self.set_stage(car_class, track_id)
 
     def set_stage(self, car_class: str, track_id: str) -> None:
         with self.lock:
@@ -190,7 +218,10 @@ class SimulationSession:
                     dtype=np.float32,
                 )
             else:
-                action = self.trainer.select_action(prev_obs["actor"], deterministic=True)
+                with self._actor_sync_lock:
+                    obs_t = torch.from_numpy(prev_obs["actor"]).float().unsqueeze(0)
+                    with torch.no_grad():
+                        action = self.gui_actor.deterministic_action(obs_t).squeeze(0).numpy()
 
             next_obs, rew, term, trunc, info = self.env.step(action, shift_cmd=shift_cmd)
             done = bool(term or trunc)
@@ -304,8 +335,7 @@ class SimulationSession:
             a_obs, c_obs = vec.reset_envs()
             step_n = 0
             while not self._turbo_stop.is_set():
-                with self.lock:
-                    acts = self.trainer.select_action(a_obs, deterministic=False)
+                acts = self.trainer.select_action(a_obs, deterministic=False)
                 na, nc, rews, dones, info = vec.step(acts)
                 rb.add_batch(a_obs, c_obs, acts, rews, info["next_actor"], info["next_critic"], dones)
                 a_obs, c_obs = na, nc
@@ -313,15 +343,16 @@ class SimulationSession:
 
                 if len(rb) >= 512:
                     exp_ratio = 0.15 if len(self.expert_buffer) > 0 else 0.0
-                    with self.lock:
-                        metrics = self.trainer.update(rb, expert_buffer=self.expert_buffer, expert_ratio=exp_ratio, batch_size=256)
-                        self.last_train_metrics = metrics
+                    metrics = self.trainer.update(rb, expert_buffer=self.expert_buffer, expert_ratio=exp_ratio, batch_size=256)
+                    self.last_train_metrics = metrics
+                    if step_n % 10 == 0:
+                        self.sync_gui_actor_from(self.trainer.actor)
                 if step_n % checkpoint_every == 0:
-                    with self.lock:
-                        self.trainer.save_checkpoint(
-                            self.checkpoints_dir / "latest.pt",
-                            {"stage_idx": self.curriculum.current_stage_idx},
-                        )
+                    self.trainer.save_checkpoint(
+                        self.checkpoints_dir / "latest.pt",
+                        {"stage_idx": self.curriculum.current_stage_idx},
+                    )
+                time.sleep(0.005)
             self.turbo_running = False
 
         self._turbo_thread = threading.Thread(target=_worker, daemon=True)
@@ -489,8 +520,9 @@ def create_app(
                 except asyncio.TimeoutError:
                     pass
 
-                pkt = session.step_interactive()
+                pkt = await asyncio.to_thread(session.step_interactive)
                 await ws.send_json(pkt)
+                await asyncio.sleep(0.005)
         except WebSocketDisconnect:
             session.save_recording_now()
         except Exception:

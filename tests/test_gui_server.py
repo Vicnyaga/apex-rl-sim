@@ -60,3 +60,52 @@ def test_gui_rest_endpoints_and_websocket_demo_save(tmp_path: Path) -> None:
 
     saved_npz = list(demos_dir.glob("*.npz"))
     assert len(saved_npz) >= 1
+
+
+def test_gui_streams_live_feed_during_concurrent_training(tmp_path: Path) -> None:
+    import threading
+    import time
+
+    app = create_app(
+        assets_dir=ROOT / "assets",
+        checkpoints_dir=tmp_path / "ckpts",
+        demos_dir=tmp_path / "demos",
+        logs_dir=tmp_path / "logs",
+    )
+    session = app.state.session
+    stop_evt = threading.Event()
+
+    def _sim_block5() -> None:
+        step = 0
+        while not stop_evt.is_set():
+            step += 1
+            session.trainer.total_updates = step
+            session.publish_training_update(
+                metrics={"q_mean": float(step), "critic_loss": 0.1},
+                car_class="gr4",
+                track_id="track_01",
+                sync_weights=(step % 2 == 0),
+                running=True,
+            )
+            time.sleep(0.01)
+
+    t = threading.Thread(target=_sim_block5, daemon=True)
+    t.start()
+    try:
+        client = TestClient(app)
+        with client.websocket_connect("/ws/telemetry") as ws:
+            saw_running = False
+            saw_updates = False
+            for _ in range(10):
+                pkt = ws.receive_json()
+                if pkt["training"]["running"]:
+                    saw_running = True
+                if pkt["training"]["total_updates"] > 0:
+                    saw_updates = True
+                if saw_running and saw_updates:
+                    break
+            assert saw_running and saw_updates
+    finally:
+        stop_evt.set()
+        t.join(timeout=2.0)
+

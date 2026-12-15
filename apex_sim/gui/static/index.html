@@ -137,6 +137,8 @@
 
     let currentTrack = "track_01";
     let currentCar = "gr4";
+    let stageLoading = false;
+    const statusDot = document.querySelector(".brand .dot");
 
     async function loadMeta() {
       const [tracks, cars, curr] = await Promise.all([
@@ -210,39 +212,64 @@
     loadMeta().then(() => {
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
       const basePath = location.pathname.endsWith("/") ? location.pathname : location.pathname + "/";
-      const ws = new WebSocket(`${proto}//${location.host}${basePath}ws/telemetry`);
+      const wsUrl = `${proto}//${location.host}${basePath}ws/telemetry`;
+      let ws = null;
       let lastSend = 0;
 
-      ws.onmessage = async ev => {
-        const pkt = JSON.parse(ev.data);
-        if (pkt.stage && (pkt.stage.track_id !== currentTrack || pkt.stage.car_class !== currentCar)) {
-          currentTrack = pkt.stage.track_id;
-          currentCar = pkt.stage.car_class;
-          document.getElementById("carSelect").value = currentCar;
-          document.getElementById("trackSelect").value = currentTrack;
-          viewport.loadTrack(`assets/tracks/${currentTrack}.glb`);
-          viewport.loadCar(`assets/cars/${currentCar}.glb`);
-        }
-        viewport.updatePose(pkt.pose, pkt.lidar);
-        hud.update(pkt);
+      function connectWebSocket() {
+        statusDot.style.background = "#f59e0b";
+        ws = new WebSocket(wsUrl);
 
-        const now = performance.now();
-        if (now - lastSend > 18 && ws.readyState === WebSocket.OPEN) {
-          lastSend = now;
-          const ctrl = input.poll(document.getElementById("chkRecord").checked);
-          if (ctrl.toggleRecord) {
-            const chk = document.getElementById("chkRecord");
-            chk.checked = !chk.checked;
-            ctrl.record = chk.checked;
+        ws.onopen = () => {
+          statusDot.style.background = "#22c55e";
+        };
+
+        ws.onmessage = ev => {
+          const pkt = JSON.parse(ev.data);
+          if (pkt.stage && !stageLoading && (pkt.stage.track_id !== currentTrack || pkt.stage.car_class !== currentCar)) {
+            stageLoading = true;
+            currentTrack = pkt.stage.track_id;
+            currentCar = pkt.stage.car_class;
+            document.getElementById("carSelect").value = currentCar;
+            document.getElementById("trackSelect").value = currentTrack;
+            Promise.all([
+              viewport.loadTrack(`assets/tracks/${currentTrack}.glb`),
+              viewport.loadCar(`assets/cars/${currentCar}.glb`),
+            ]).finally(() => { stageLoading = false; });
           }
-          hud.updateInputBars(ctrl, input.gamepadLabel);
-          ws.send(JSON.stringify(ctrl));
-        }
-      };
+          viewport.updatePose(pkt.pose, pkt.lidar);
+          hud.update(pkt);
+
+          const now = performance.now();
+          if (now - lastSend > 18 && ws && ws.readyState === WebSocket.OPEN) {
+            lastSend = now;
+            const ctrl = input.poll(document.getElementById("chkRecord").checked);
+            if (ctrl.toggleRecord) {
+              const chk = document.getElementById("chkRecord");
+              chk.checked = !chk.checked;
+              ctrl.record = chk.checked;
+            }
+            hud.updateInputBars(ctrl, input.gamepadLabel);
+            ws.send(JSON.stringify(ctrl));
+          }
+        };
+
+        ws.onclose = () => {
+          statusDot.style.background = "#ef4444";
+          setTimeout(connectWebSocket, 1500);
+        };
+        ws.onerror = () => {
+          try { ws.close(); } catch (_) {}
+        };
+      }
+
+      connectWebSocket();
 
       setInterval(async () => {
-        const curr = await fetch("api/curriculum").then(r => r.json());
-        hud.renderMatrix(curr, (c, t) => switchStage(c, t));
+        try {
+          const curr = await fetch("api/curriculum").then(r => r.json());
+          hud.renderMatrix(curr, (c, t) => switchStage(c, t));
+        } catch (_) {}
       }, 4000);
     });
   </script>

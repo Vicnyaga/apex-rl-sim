@@ -9,7 +9,14 @@ from pathlib import Path
 
 import uvicorn
 
-from apex_sim.gui.server import create_app
+from apex_sim.gui.server import SimulationSession, create_app
+
+ACTIVE_SESSION: SimulationSession | None = None
+
+
+def get_active_session() -> SimulationSession | None:
+    """Return the active SimulationSession launched in this Python kernel, if any."""
+    return ACTIVE_SESSION
 
 
 def _in_colab() -> bool:
@@ -29,14 +36,17 @@ def launch_gui(
     port: int = 8765,
     mode: str = "auto",
     inline_iframe: bool = False,
-) -> threading.Thread | None:
+) -> tuple[threading.Thread, SimulationSession] | None:
     """Start FastAPI + Three.js Telemetry Studio in Colab or locally."""
+    global ACTIVE_SESSION
     app = create_app(
         assets_dir=assets_dir,
         checkpoints_dir=checkpoints_dir,
         demos_dir=demos_dir,
         logs_dir=logs_dir,
     )
+    session: SimulationSession = app.state.session
+    ACTIVE_SESSION = session
     use_colab = _in_colab() if mode == "auto" else (mode == "colab")
 
     if use_colab:
@@ -51,7 +61,7 @@ def launch_gui(
             output.serve_kernel_port_as_iframe(port, height=820)
         else:
             output.serve_kernel_port_as_window(port, anchor_text="Open ApexRLSim 3D & Telemetry Studio")
-        return thread
+        return thread, session
 
     print(f"Starting ApexRLSim Telemetry Studio on http://127.0.0.1:{port}")
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
