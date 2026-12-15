@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ApexRLSim — FIA Grade 1 AI Racing & Telemetry Studio</title>
+  <link rel="stylesheet" href="static/style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <strong>APEX RL SIM</strong>
+      <span class="subtitle">FIA Grade 1 • 3 Classes × 10 Circuits</span>
+    </div>
+    <div class="mode-bar">
+      <button class="mode-btn active" data-mode="spectate">Spectate AI</button>
+      <button class="mode-btn" data-mode="human_drive">Human Drive</button>
+      <button class="mode-btn" data-mode="live_takeover">Live Takeover</button>
+      <button class="mode-btn accent" data-mode="turbo_train">Turbo Train</button>
+    </div>
+    <div class="stage-bar">
+      <select id="carSelect">
+        <option value="gr4">Class 1: Gr.4</option>
+        <option value="gr3">Class 2: Gr.3</option>
+        <option value="gr1">Class 3: Gr.1</option>
+      </select>
+      <select id="trackSelect"></select>
+      <button id="btnReset" title="Reset Car (R)">Reset</button>
+    </div>
+  </header>
+
+  <main class="studio-grid">
+    <!-- Left / Main: 3D Three.js Viewport + Controls -->
+    <section class="viewport-panel">
+      <div id="viewport3d"></div>
+      <div class="viewport-overlay-top">
+        <div class="cam-group">
+          <button class="cam-btn active" data-cam="chase">Chase</button>
+          <button class="cam-btn" data-cam="hood">Hood</button>
+          <button class="cam-btn" data-cam="tv">TV</button>
+          <button class="cam-btn" data-cam="minimap">Top</button>
+        </div>
+        <div class="overlay-toggles">
+          <label><input type="checkbox" id="chkLidar" checked /> LiDAR</label>
+          <label><input type="checkbox" id="chkRecord" /> Record Demo (T)</label>
+        </div>
+      </div>
+
+      <div class="timing-strip">
+        <div><span class="lbl">SPEED</span><strong id="valSpeed">0</strong> <small>km/h</small></div>
+        <div><span class="lbl">GEAR</span><strong id="valGear">1</strong></div>
+        <div><span class="lbl">RPM</span><strong id="valRpm">1200</strong></div>
+        <div><span class="lbl">LAP</span><strong id="valLap">1</strong></div>
+        <div><span class="lbl">TIME</span><strong id="valLapTime">0.00s</strong></div>
+        <div><span class="lbl">BEST</span><strong id="valBestLap">--</strong></div>
+        <div><span class="lbl">PAR</span><strong id="valParTime">--</strong></div>
+        <div><span class="lbl">FIA LIMITS</span><strong id="valTrackLimit" class="ok">LEGAL</strong></div>
+      </div>
+    </section>
+
+    <!-- Right: Telemetry Studio -->
+    <aside class="telemetry-panel">
+      <div class="card-row">
+        <div class="card">
+          <h3>G-G Friction Circle</h3>
+          <canvas id="ggCanvas" width="180" height="180"></canvas>
+          <div class="mini-stats">
+            <span>Long: <b id="valAxG">0.00</b>G</span>
+            <span>Lat: <b id="valAyG">0.00</b>G</span>
+          </div>
+        </div>
+        <div class="card">
+          <h3>4-Wheel Tire Monitor</h3>
+          <div class="tire-grid" id="tireGrid">
+            <div class="tire-box" id="tireFL"><b>FL</b><span>--</span></div>
+            <div class="tire-box" id="tireFR"><b>FR</b><span>--</span></div>
+            <div class="tire-box" id="tireRL"><b>RL</b><span>--</span></div>
+            <div class="tire-box" id="tireRR"><b>RR</b><span>--</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Live Traces (Speed / Throttle / Brake / Steer / Slip)</h3>
+        <canvas id="traceCanvas" width="420" height="130"></canvas>
+      </div>
+
+      <div class="card">
+        <h3>Competitive Reward & Penalty Breakdown</h3>
+        <div id="rewardBars" class="reward-bars"></div>
+      </div>
+
+      <div class="card">
+        <h3>Human Input & RL Controls</h3>
+        <div class="input-bars">
+          <div>Steer <progress id="barSteer" value="50" max="100"></progress></div>
+          <div>Throttle <progress id="barThrottle" value="0" max="100"></progress></div>
+          <div>Brake <progress id="barBrake" value="0" max="100"></progress></div>
+          <div id="gamepadStatus" class="gp-status">Keyboard (WASD/Arrows + Space=Brake/Takeover)</div>
+        </div>
+        <div class="action-btns">
+          <button id="btnPretrainBC">Pretrain BC</button>
+          <button id="btnSaveDemo">Save Demo</button>
+          <button id="btnExportONNX">Export ONNX</button>
+        </div>
+        <div id="trainMetrics" class="train-metrics">Updates: 0 | Mastered: 0/30 | Demos: 0</div>
+      </div>
+    </aside>
+
+    <!-- Bottom: 3x10 Mastery Matrix -->
+    <section class="matrix-panel">
+      <div class="matrix-header">
+        <h3>3 × 10 FIA Grade 1 Mastery Matrix (Click any cell to load)</h3>
+        <span id="matrixSummary">0 / 30 Mastered</span>
+      </div>
+      <div id="masteryMatrix" class="mastery-matrix"></div>
+    </section>
+  </main>
+
+  <script type="module">
+    import { Viewport3D } from "./static/viewport3d.js";
+    import { TelemetryHUD } from "./static/telemetry_hud.js";
+    import { InputController } from "./static/input_controller.js";
+
+    const viewport = new Viewport3D(document.getElementById("viewport3d"));
+    const hud = new TelemetryHUD();
+    const input = new InputController();
+
+    let currentTrack = "track_01";
+    let currentCar = "gr4";
+
+    async function loadMeta() {
+      const [tracks, cars, curr] = await Promise.all([
+        fetch("api/tracks").then(r => r.json()),
+        fetch("api/cars").then(r => r.json()),
+        fetch("api/curriculum").then(r => r.json()),
+      ]);
+      const sel = document.getElementById("trackSelect");
+      sel.innerHTML = tracks.map(t => `<option value="${t.track_id}">${t.track_id.toUpperCase()} — ${t.name} (${(t.length_m/1000).toFixed(1)}km)</option>`).join("");
+      hud.renderMatrix(curr, async (carClass, trackId) => {
+        await switchStage(carClass, trackId);
+      });
+      await viewport.loadTrack(`assets/tracks/${currentTrack}.glb`);
+      await viewport.loadCar(`assets/cars/${currentCar}.glb`);
+    }
+
+    async function switchStage(carClass, trackId) {
+      currentCar = carClass;
+      currentTrack = trackId;
+      document.getElementById("carSelect").value = carClass;
+      document.getElementById("trackSelect").value = trackId;
+      await fetch("api/stage", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({car_class: carClass, track_id: trackId}),
+      });
+      await Promise.all([
+        viewport.loadTrack(`assets/tracks/${trackId}.glb`),
+        viewport.loadCar(`assets/cars/${carClass}.glb`),
+      ]);
+    }
+
+    document.getElementById("carSelect").addEventListener("change", e => switchStage(e.target.value, currentTrack));
+    document.getElementById("trackSelect").addEventListener("change", e => switchStage(currentCar, e.target.value));
+    document.getElementById("btnReset").addEventListener("click", () => fetch("api/reset", {method: "POST"}));
+
+    document.querySelectorAll(".mode-btn").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        document.querySelectorAll(".mode-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        await fetch("api/mode", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({mode: btn.dataset.mode}),
+        });
+      });
+    });
+
+    document.querySelectorAll(".cam-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".cam-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        viewport.setCameraMode(btn.dataset.cam);
+      });
+    });
+
+    document.getElementById("chkLidar").addEventListener("change", e => viewport.setShowLidar(e.target.checked));
+    document.getElementById("btnPretrainBC").addEventListener("click", async () => {
+      const r = await fetch("api/train/bc", {method: "POST"}).then(x => x.json());
+      alert(`BC Pretrain complete: ${JSON.stringify(r.stats)}`);
+    });
+    document.getElementById("btnSaveDemo").addEventListener("click", async () => {
+      const r = await fetch("api/demos/save", {method: "POST"}).then(x => x.json());
+      alert(`Demo saved: ${r.saved || "no active recording"}`);
+    });
+    document.getElementById("btnExportONNX").addEventListener("click", async () => {
+      const r = await fetch("api/export/onnx", {method: "POST"}).then(x => x.json());
+      alert(`Exported ONNX: ${r.files.onnx}`);
+    });
+
+    loadMeta().then(() => {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const basePath = location.pathname.endsWith("/") ? location.pathname : location.pathname + "/";
+      const ws = new WebSocket(`${proto}//${location.host}${basePath}ws/telemetry`);
+      let lastSend = 0;
+
+      ws.onmessage = async ev => {
+        const pkt = JSON.parse(ev.data);
+        if (pkt.stage && (pkt.stage.track_id !== currentTrack || pkt.stage.car_class !== currentCar)) {
+          currentTrack = pkt.stage.track_id;
+          currentCar = pkt.stage.car_class;
+          document.getElementById("carSelect").value = currentCar;
+          document.getElementById("trackSelect").value = currentTrack;
+          viewport.loadTrack(`assets/tracks/${currentTrack}.glb`);
+          viewport.loadCar(`assets/cars/${currentCar}.glb`);
+        }
+        viewport.updatePose(pkt.pose, pkt.lidar);
+        hud.update(pkt);
+
+        const now = performance.now();
+        if (now - lastSend > 18 && ws.readyState === WebSocket.OPEN) {
+          lastSend = now;
+          const ctrl = input.poll(document.getElementById("chkRecord").checked);
+          if (ctrl.toggleRecord) {
+            const chk = document.getElementById("chkRecord");
+            chk.checked = !chk.checked;
+            ctrl.record = chk.checked;
+          }
+          hud.updateInputBars(ctrl, input.gamepadLabel);
+          ws.send(JSON.stringify(ctrl));
+        }
+      };
+
+      setInterval(async () => {
+        const curr = await fetch("api/curriculum").then(r => r.json());
+        hud.renderMatrix(curr, (c, t) => switchStage(c, t));
+      }, 4000);
+    });
+  </script>
+</body>
+</html>
