@@ -1,0 +1,25 @@
+# Python & Environments
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+
+# Binary 3D Assets, Checkpoints, Demos, Logs (stored in Google Drive)
+assets/**/*.glb
+drive_upload/
+*.pt
+*.pth
+*.onnx
+*.npz
+checkpoints/
+human_demos/
+telemetry_logs/
+
+# OS & Editor
+.DS_Store
+.vscode/
+.idea/
